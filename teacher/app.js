@@ -3,8 +3,13 @@
 const { supabaseUrl: SUPABASE_URL, publishableKey: SUPABASE_PUBLISHABLE_KEY } =
   window.HISTORY_CONFIG;
 const { teacherRedirectUrl: REDIRECT_URL } = window.HISTORY_CONFIG;
-const TEACHER_V3 = SUPABASE_URL === "https://ohkpvuhzvshjglbqyepq.supabase.co";
+const TEACHER_V3 =
+  window.HISTORY_RELEASE?.quizManager === true &&
+  window.HISTORY_RELEASE.projectUrl === SUPABASE_URL;
 const el = (id) => document.getElementById(id);
+// Read the implicit recovery callback type before the SDK consumes the fragment.
+const recoveryCallback = new URLSearchParams(location.hash.slice(1)).get("type") === "recovery";
+const loginOnly = document.documentElement.hasAttribute("data-teacher-login");
 const authScreen = el("authScreen"),
   dashboard = el("dashboard"),
   authForm = el("authForm");
@@ -102,7 +107,7 @@ function setMode(next) {
         ? "Save new password"
         : "Send password reset email";
   forgot.hidden = next !== "signin";
-  back.hidden = next === "signin";
+  back.hidden = next === "signin" || (loginOnly && next === "reset");
   message("");
   syncAuthControls();
 }
@@ -128,6 +133,7 @@ function emptyRow(text) {
   el("results").append(tr);
 }
 function showSignedOut() {
+  if (loginOnly) return;
   window.QUIZ_MANAGER?.disconnect();
   authGeneration++;
   resultsGeneration++;
@@ -304,6 +310,11 @@ async function loadResults() {
   }
 }
 async function showSignedIn(user) {
+  if (loginOnly) {
+    if (mode !== "reset" && !window.TEACHER_SESSION.recovering())
+      location.replace(document.documentElement.dataset.teacherLogin);
+    return;
+  }
   const generation = ++authGeneration;
   dashboard.hidden = true;
   authScreen.hidden = false;
@@ -379,20 +390,32 @@ else {
     auth: { detectSessionInUrl: true, autoRefreshToken: true, persistSession: true },
   });
   client.auth.onAuthStateChange((event, session) => {
-    if (event === "PASSWORD_RECOVERY") {
+    if (
+      event === "PASSWORD_RECOVERY" ||
+      (loginOnly && session?.user && window.TEACHER_SESSION.recovering())
+    ) {
+      if (loginOnly) window.TEACHER_SESSION.beginRecovery();
       showSignedOut();
       el("email").value = session?.user?.email || "";
       setMode("reset");
       return;
     }
     if (session?.user) {
-      if (mode !== "reset") showSignedIn(session.user);
-    } else showSignedOut();
+      if (
+        mode !== "reset" &&
+        !(loginOnly && (recoveryCallback || new URLSearchParams(location.search).has("signin")))
+      )
+        showSignedIn(session.user);
+    } else {
+      if (loginOnly && event === "INITIAL_SESSION") window.TEACHER_SESSION.endRecovery();
+      showSignedOut();
+    }
   });
-  client.auth.getSession().then(({ data, error }) => {
-    if (error) message(error.message, true);
-    else if (data.session?.user && mode !== "reset") showSignedIn(data.session.user);
-  });
+  if (!loginOnly)
+    client.auth.getSession().then(({ data, error }) => {
+      if (error) message(error.message, true);
+      else if (data.session?.user && mode !== "reset") showSignedIn(data.session.user);
+    });
 }
 forgot.addEventListener("click", () => setMode("forgot"));
 back.addEventListener("click", () => setMode("signin"));
@@ -436,7 +459,9 @@ authForm.addEventListener("submit", async (e) => {
     if (mode === "forgot")
       message("If the address belongs to an account, a recovery email will be sent.");
     else if (mode === "reset") {
-      await client.auth.signOut();
+      const { error } = await client.auth.signOut();
+      if (loginOnly && error) throw error;
+      if (loginOnly) window.TEACHER_SESSION.endRecovery();
       el("password").value = "";
       setMode("signin");
       message("Password saved. Please sign in.");
@@ -458,35 +483,37 @@ authForm.addEventListener("submit", async (e) => {
     syncAuthControls();
   }
 });
-el("signOut").addEventListener("click", async () => {
-  if (window.QUIZ_MANAGER && !window.QUIZ_MANAGER.canLeave()) return;
-  if (client) await client.auth.signOut();
-  showSignedOut();
-  setMode("signin");
-});
-for (const b of yearButtons)
-  b.addEventListener("click", () => {
-    year = b.dataset.year;
-    syncYear();
-    updateSelectors();
+if (!loginOnly) {
+  el("signOut").addEventListener("click", async () => {
+    if (window.QUIZ_MANAGER && !window.QUIZ_MANAGER.canLeave()) return;
+    if (client) await client.auth.signOut();
+    showSignedOut();
+    setMode("signin");
+  });
+  for (const b of yearButtons)
+    b.addEventListener("click", () => {
+      year = b.dataset.year;
+      syncYear();
+      updateSelectors();
+      loadResults();
+    });
+  classSelect.addEventListener("change", () => {
+    selectedClass =
+      classes.find((c) => c.id === classSelect.value && String(c.year_group) === year) || null;
+    if (TEACHER_V3) updateSelectors();
     loadResults();
   });
-classSelect.addEventListener("change", () => {
-  selectedClass =
-    classes.find((c) => c.id === classSelect.value && String(c.year_group) === year) || null;
-  if (TEACHER_V3) updateSelectors();
-  loadResults();
-});
-weekSelect.addEventListener("change", () => {
-  selectedQuiz = quizzes.find((q) => q.id === weekSelect.value) || null;
-  loadResults();
-});
-updateSelectors();
-render();
+  weekSelect.addEventListener("change", () => {
+    selectedQuiz = quizzes.find((q) => q.id === weekSelect.value) || null;
+    loadResults();
+  });
+  updateSelectors();
+  render();
 
+  document.addEventListener("quiz-published", async () => {
+    if (!approved || !client) return;
+    const session = await client.auth.getSession();
+    if (approved && session.data?.session?.user) showSignedIn(session.data.session.user);
+  });
+}
 syncAuthControls();
-document.addEventListener("quiz-published", async () => {
-  if (!approved || !client) return;
-  const session = await client.auth.getSession();
-  if (approved && session.data?.session?.user) showSignedIn(session.data.session.user);
-});

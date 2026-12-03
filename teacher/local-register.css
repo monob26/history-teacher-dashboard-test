@@ -1,0 +1,12 @@
+.register-controls {
+  margin-bottom: 0.75rem;
+}
+
+@media print {
+  #pupilNameHeading,
+  .local-pupil-name,
+  .register-controls,
+  #registerSummary {
+    display: none;
+  }
+}
